@@ -1,0 +1,119 @@
+import os
+import re
+
+import requests
+
+
+def required_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
+def find_open_pr_for_commit(repository: str, commit_sha: str, token: str, target_branch: str) -> int:
+    url = f"https://api.github.com/repos/{repository}/commits/{commit_sha}/pulls"
+    headers = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    response = requests.get(url, headers=headers, timeout=30)
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Failed to fetch PRs for commit: {response.status_code} {response.text}"
+        )
+
+    prs = response.json()
+    for pr in prs:
+        if pr.get("state") == "open" and pr.get("base", {}).get("ref") == target_branch:
+            return int(pr["number"])
+
+    for pr in prs:
+        if pr.get("state") == "open":
+            return int(pr["number"])
+
+    raise RuntimeError("No open PR found for the commit in this repository")
+
+
+def extract_summary(plan_text: str) -> str:
+    match = re.search(
+        r"Plan:\s+(\d+)\s+to add,\s+(\d+)\s+to change,\s+(\d+)\s+to destroy",
+        plan_text,
+    )
+    if not match:
+        return "No Terraform plan summary detected."
+
+    add_count, change_count, destroy_count = match.groups()
+    return (
+        f"Summary: add={add_count}, change={change_count}, destroy={destroy_count}"
+    )
+
+
+def read_plan(path: str) -> str:
+    if not os.path.exists(path):
+        return "plan.txt not found in workspace."
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+def split_for_github_comment(text: str, limit: int = 60000) -> list[str]:
+    chunks = []
+    remaining = text
+    while len(remaining) > limit:
+        idx = remaining.rfind("\n", 0, limit)
+        if idx <= 0:
+            idx = limit
+        chunks.append(remaining[:idx])
+        remaining = remaining[idx:].lstrip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
+def post_comment(repository: str, pr_number: int, body: str, token: str) -> None:
+    url = f"https://api.github.com/repos/{repository}/issues/{pr_number}/comments"
+    headers = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    response = requests.post(url, headers=headers, json={"body": body}, timeout=30)
+    if response.status_code not in (200, 201):
+        raise RuntimeError(
+            f"Failed to post PR comment: {response.status_code} {response.text}"
+        )
+
+
+def main() -> None:
+    repository = required_env("GITHUB_REPOSITORY")
+    commit_sha = required_env("COMMIT_SHA")
+    token = required_env("GITHUB_TOKEN")
+    target_branch = required_env("TARGET_BRANCH")
+    deploy_env = required_env("DEPLOY_ENV")
+    plan_exit = int(os.getenv("PLAN_EXIT", "1"))
+
+    pr_number = find_open_pr_for_commit(repository, commit_sha, token, target_branch)
+
+    plan_text = read_plan("plan.txt")
+    summary = extract_summary(plan_text)
+
+    status = "SUCCEEDED" if plan_exit == 0 else "FAILED"
+    intro = (
+        f"Terraform plan for {deploy_env}: {status}\\n"
+        f"Commit: {commit_sha}\\n"
+        f"{summary}\\n"
+    )
+
+    chunks = split_for_github_comment(plan_text)
+    for index, chunk in enumerate(chunks, start=1):
+        body = (
+            f"{intro}\\n"
+            f"Part {index}/{len(chunks)}\\n"
+            f"```\\n{chunk}\\n```"
+        )
+        post_comment(repository, pr_number, body, token)
+
+
+if __name__ == "__main__":
+    main()
