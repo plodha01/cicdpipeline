@@ -1,0 +1,64 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - |
+        set -euo pipefail
+        TERRAFORM_VERSION="1.9.8"
+        curl -sSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+        unzip -qo /tmp/terraform.zip -d /usr/local/bin
+        terraform version
+      - pip3 install --no-cache-dir requests
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        echo "Fetching GitHub token from Secrets Manager"
+        export GITHUB_TOKEN="$(aws secretsmanager get-secret-value --secret-id "$GITHUB_TOKEN_SECRET_ARN" --query SecretString --output text)"
+        if [ -n "${WORKLOAD_DEPLOY_ROLE_ARN:-}" ]; then
+          echo "Assuming workload role for plan: ${WORKLOAD_DEPLOY_ROLE_ARN}"
+          CREDS_JSON="$(aws sts assume-role --role-arn "$WORKLOAD_DEPLOY_ROLE_ARN" --role-session-name "apps-pr-plan-${DEPLOY_ENV}")"
+          export AWS_ACCESS_KEY_ID="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["AccessKeyId"])')"
+          export AWS_SECRET_ACCESS_KEY="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SecretAccessKey"])')"
+          export AWS_SESSION_TOKEN="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SessionToken"])')"
+        fi
+  build:
+    commands:
+      - |
+        set +e
+        PLAN_EXIT=0
+
+        if [ -d terraform ]; then
+          cd terraform
+          terraform init -backend=false
+          terraform validate
+          terraform plan -no-color -out=tfplan
+          PLAN_EXIT=$?
+          terraform show -no-color tfplan > ../plan.txt
+          cd ..
+        else
+          echo "No terraform folder found in application repo. PR plan comments will contain this note only." > plan.txt
+          PLAN_EXIT=0
+        fi
+
+        set -e
+        export PLAN_EXIT
+        python3 scripts/post_plan_comment.py
+
+        if [ "$PLAN_EXIT" -ne 0 ]; then
+          echo "Plan failed; returning non-zero to fail the pipeline."
+          exit "$PLAN_EXIT"
+        fi
+  post_build:
+    commands:
+      - |
+        set -euo pipefail
+        aws s3 cp plan.txt "s3://${PLAN_BUCKET}/${GITHUB_REPOSITORY}/${DEPLOY_ENV}/${COMMIT_SHA}/plan.txt"
+
+artifacts:
+  files:
+    - plan.txt
+  discard-paths: no
