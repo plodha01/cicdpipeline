@@ -7,6 +7,7 @@ phases:
   install:
     runtime-versions:
       python: 3.11
+
     commands:
       - |
         set -euo pipefail
@@ -27,9 +28,7 @@ phases:
       - |
         set -euo pipefail
 
-        echo "Checking GitHub token availability"
-
-        test -n "${GITHUB_TOKEN_SECRET_ARN:-}"
+        echo "Fetching GitHub PAT"
 
         export GITHUB_TOKEN="$(aws secretsmanager get-secret-value \
           --region "${AWS_DEFAULT_REGION}" \
@@ -39,45 +38,62 @@ phases:
 
         test -n "$GITHUB_TOKEN"
 
-        echo "GitHub token retrieved successfully"
+        echo "Publishing pending Terraform status"
+
+        python3 scripts/post_plan_comment.py --phase pending
 
   build:
     commands:
       - |
         set -euo pipefail
 
-        if [ -d terraform ]; then
+        PLAN_EXIT=0
 
-          cd terraform
+        if [ ! -d terraform ]; then
 
-          terraform init -backend=false
+          echo "ERROR: Terraform directory not found." > plan.txt
+          PLAN_EXIT=1
 
-          terraform validate
+        elif ! find terraform -type f -name '*.tf' -print -quit | grep -q .; then
 
-          set +e
-          terraform plan -no-color -out=tfplan > ../plan.txt 2>&1
-          PLAN_EXIT=$?
-          set -e
-
-          if [ "$PLAN_EXIT" -eq 0 ]; then
-            terraform show -no-color tfplan > ../plan.txt
-          fi
-
-          cd ..
+          echo "ERROR: No Terraform configuration files found." > plan.txt
+          PLAN_EXIT=1
 
         else
 
-          echo "Terraform PR pipeline test successful." > plan.txt
-          echo "No terraform directory found in application repository." >> plan.txt
-          echo "No AWS resources were created or modified." >> plan.txt
+          cd terraform
 
-          PLAN_EXIT=0
+          set +e
+
+          terraform init -backend=false > ../plan.txt 2>&1
+          PLAN_EXIT=$?
+
+          if [ "$PLAN_EXIT" -eq 0 ]; then
+            terraform validate >> ../plan.txt 2>&1
+            PLAN_EXIT=$?
+          fi
+
+          if [ "$PLAN_EXIT" -eq 0 ]; then
+            terraform plan -no-color -out=tfplan >> ../plan.txt 2>&1
+            PLAN_EXIT=$?
+          fi
+
+          if [ "$PLAN_EXIT" -eq 0 ]; then
+            terraform show -no-color tfplan > ../plan.txt
+            PLAN_EXIT=$?
+          fi
+
+          set -e
+
+          cd ..
 
         fi
 
         export PLAN_EXIT
 
-        python3 scripts/post_plan_comment.py
+        echo "Terraform plan exit code: $PLAN_EXIT"
+
+        python3 scripts/post_plan_comment.py --phase final
 
         if [ "$PLAN_EXIT" -ne 0 ]; then
           echo "Terraform plan failed."
@@ -89,8 +105,10 @@ phases:
       - |
         set -euo pipefail
 
-        aws s3 cp plan.txt \
-          "s3://${PLAN_BUCKET}/${GITHUB_REPOSITORY}/${DEPLOY_ENV}/${COMMIT_SHA}/plan.txt"
+        if [ -f plan.txt ]; then
+          aws s3 cp plan.txt \
+            "s3://${PLAN_BUCKET}/${GITHUB_REPOSITORY}/${DEPLOY_ENV}/${COMMIT_SHA}/plan.txt"
+        fi
 
 artifacts:
   files:
