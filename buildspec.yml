@@ -5,8 +5,8 @@ phases:
     commands:
       - echo Logging into Amazon ECR...
       - aws --version
-      - aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 494461917922.dkr.ecr.us-east-1.amazonaws.com
-      - REPOSITORY_URI=494461917922.dkr.ecr.us-east-1.amazonaws.com/cicdpipeline
+      - aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 190249220610.dkr.ecr.us-east-1.amazonaws.com
+      - REPOSITORY_URI=190249220610.dkr.ecr.us-east-1.amazonaws.com/ecs-cicd-test
       - IMAGE_TAG=build-$(echo $CODEBUILD_BUILD_ID | awk -F":" '{print $2}')
 
   build:
