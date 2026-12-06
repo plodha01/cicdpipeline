@@ -1,0 +1,27 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        echo "Assuming workload role: ${WORKLOAD_DEPLOY_ROLE_ARN}"
+        CREDS_JSON="$(aws sts assume-role --role-arn "$WORKLOAD_DEPLOY_ROLE_ARN" --role-session-name "apps-deploy-${DEPLOY_ENV}")"
+        export AWS_ACCESS_KEY_ID="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["AccessKeyId"])')"
+        export AWS_SECRET_ACCESS_KEY="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SecretAccessKey"])')"
+        export AWS_SESSION_TOKEN="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SessionToken"])')"
+        echo "Application team can add their own pre-build steps here."
+
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        echo "Deploy environment: ${DEPLOY_ENV}"
+        echo "Commit SHA: ${COMMIT_SHA}"
+        echo "Application team can add build/deploy commands here."
+
+  post_build:
+    commands:
+      - |
+        set -euo pipefail
+        echo "Pipeline completed."
