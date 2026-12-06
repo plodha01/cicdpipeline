@@ -1,5 +1,8 @@
 version: 0.2
 
+env:
+  shell: bash
+
 phases:
   install:
     runtime-versions:
@@ -7,56 +10,87 @@ phases:
     commands:
       - |
         set -euo pipefail
-        TERRAFORM_VERSION="1.9.8"
-        curl -sSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+
+        TERRAFORM_VERSION="1.10.5"
+
+        curl -fSL -o /tmp/terraform.zip \
+          "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+
         unzip -qo /tmp/terraform.zip -d /usr/local/bin
+
         terraform version
+
       - pip3 install --no-cache-dir requests
+
   pre_build:
     commands:
       - |
         set -euo pipefail
-        echo "Fetching GitHub token from Secrets Manager"
-        export GITHUB_TOKEN="$(aws secretsmanager get-secret-value --secret-id "$GITHUB_TOKEN_SECRET_ARN" --query SecretString --output text)"
-        if [ -n "${WORKLOAD_DEPLOY_ROLE_ARN:-}" ]; then
-          echo "Assuming workload role for plan: ${WORKLOAD_DEPLOY_ROLE_ARN}"
-          CREDS_JSON="$(aws sts assume-role --role-arn "$WORKLOAD_DEPLOY_ROLE_ARN" --role-session-name "apps-pr-plan-${DEPLOY_ENV}")"
-          export AWS_ACCESS_KEY_ID="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["AccessKeyId"])')"
-          export AWS_SECRET_ACCESS_KEY="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SecretAccessKey"])')"
-          export AWS_SESSION_TOKEN="$(echo "$CREDS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Credentials"]["SessionToken"])')"
-        fi
+
+        echo "Checking GitHub token availability"
+
+        test -n "${GITHUB_TOKEN_SECRET_ARN:-}"
+
+        export GITHUB_TOKEN="$(aws secretsmanager get-secret-value \
+          --region "${AWS_DEFAULT_REGION}" \
+          --secret-id "${GITHUB_TOKEN_SECRET_ARN}" \
+          --query SecretString \
+          --output text)"
+
+        test -n "$GITHUB_TOKEN"
+
+        echo "GitHub token retrieved successfully"
+
   build:
     commands:
       - |
-        set +e
-        PLAN_EXIT=0
+        set -euo pipefail
 
         if [ -d terraform ]; then
+
           cd terraform
+
           terraform init -backend=false
+
           terraform validate
-          terraform plan -no-color -out=tfplan
+
+          set +e
+          terraform plan -no-color -out=tfplan > ../plan.txt 2>&1
           PLAN_EXIT=$?
-          terraform show -no-color tfplan > ../plan.txt
+          set -e
+
+          if [ "$PLAN_EXIT" -eq 0 ]; then
+            terraform show -no-color tfplan > ../plan.txt
+          fi
+
           cd ..
+
         else
-          echo "No terraform folder found in application repo. PR plan comments will contain this note only." > plan.txt
+
+          echo "Terraform PR pipeline test successful." > plan.txt
+          echo "No terraform directory found in application repository." >> plan.txt
+          echo "No AWS resources were created or modified." >> plan.txt
+
           PLAN_EXIT=0
+
         fi
 
-        set -e
         export PLAN_EXIT
+
         python3 scripts/post_plan_comment.py
 
         if [ "$PLAN_EXIT" -ne 0 ]; then
-          echo "Plan failed; returning non-zero to fail the pipeline."
+          echo "Terraform plan failed."
           exit "$PLAN_EXIT"
         fi
+
   post_build:
     commands:
       - |
         set -euo pipefail
-        aws s3 cp plan.txt "s3://${PLAN_BUCKET}/${GITHUB_REPOSITORY}/${DEPLOY_ENV}/${COMMIT_SHA}/plan.txt"
+
+        aws s3 cp plan.txt \
+          "s3://${PLAN_BUCKET}/${GITHUB_REPOSITORY}/${DEPLOY_ENV}/${COMMIT_SHA}/plan.txt"
 
 artifacts:
   files:
