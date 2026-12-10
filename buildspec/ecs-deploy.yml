@@ -9,7 +9,6 @@ env:
     ECS_SERVICE: "test-pava-app-service"
 
 phases:
-
   pre_build:
     commands:
       - echo "Starting ECS CloudFormation deployment..."
@@ -19,7 +18,7 @@ phases:
 
         echo "Reading Docker image URI..."
 
-        IMAGE_FILE="${CODEBUILD_SRC_DIR_ImageOutput}/image-uri.txt"
+        IMAGE_FILE="${CODEBUILD_SRC_DIR_BuildArtifact}/image-uri.txt"
 
         if [ ! -f "$IMAGE_FILE" ]; then
           echo "ERROR: image-uri.txt not found"
@@ -37,10 +36,10 @@ phases:
 
         echo "Checking CloudFormation template..."
 
-        test -f "$CODEBUILD_SRC_DIR/cloudformation/ecs.yml"
+        test -f "${CODEBUILD_SRC_DIR}/cloudformation/ecs.yml"
 
         aws cloudformation validate-template \
-          --template-body file://cloudformation/ecs.yml \
+          --template-body "file://${CODEBUILD_SRC_DIR}/cloudformation/ecs.yml" \
           --region "$AWS_DEFAULT_REGION"
 
   build:
@@ -52,7 +51,7 @@ phases:
         IMAGE_URI=$(cat "${CODEBUILD_SRC_DIR_BuildArtifact}/image-uri.txt")
 
         aws cloudformation deploy \
-          --template-file cloudformation/ecs.yml \
+          --template-file "${CODEBUILD_SRC_DIR}/cloudformation/ecs.yml" \
           --stack-name "$STACK_NAME" \
           --parameter-overrides \
             ImageUri="$IMAGE_URI" \
