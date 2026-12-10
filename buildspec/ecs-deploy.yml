@@ -55,7 +55,7 @@ phases:
           --stack-name "$STACK_NAME" \
           --parameter-overrides \
             ImageUri="$IMAGE_URI" \
-            DesiredCount=1 \
+            DesiredCount=2 \
             ContainerPort=8080 \
           --region "$AWS_DEFAULT_REGION" \
           --no-fail-on-empty-changeset
