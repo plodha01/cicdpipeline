@@ -1,1 +1,46 @@
+version: 0.2
 
+env:
+  shell: bash
+  variables:
+    AWS_DEFAULT_REGION: "us-east-1"
+    AWS_ACCOUNT_ID: "152592690070"
+    ECR_REPOSITORY: "test-pava-app"
+
+phases:
+  pre_build:
+    commands:
+      - echo "Logging into Amazon ECR..."
+      - aws --version
+      - |
+        REPOSITORY_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/${ECR_REPOSITORY}"
+
+        IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:-build-${CODEBUILD_BUILD_NUMBER}}"
+        IMAGE_TAG="${IMAGE_TAG:0:12}"
+
+        echo "Repository: $REPOSITORY_URI"
+        echo "Image Tag: $IMAGE_TAG"
+
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" |
+          docker login --username AWS --password-stdin \
+          "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+
+  build:
+    commands:
+      - echo "Building Docker image..."
+      - docker build -t "$REPOSITORY_URI:$IMAGE_TAG" .
+
+  post_build:
+    commands:
+      - echo "Pushing Docker image to ECR..."
+      - docker push "$REPOSITORY_URI:$IMAGE_TAG"
+
+      - echo "Generating image URI artifact..."
+      - printf '%s\n' "$REPOSITORY_URI:$IMAGE_TAG" > image-uri.txt
+
+      - echo "Image pushed successfully:"
+      - cat image-uri.txt
+
+artifacts:
+  files:
+    - image-uri.txt
