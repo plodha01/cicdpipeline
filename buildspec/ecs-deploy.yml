@@ -1,1 +1,82 @@
+version: 0.2
 
+env:
+  shell: bash
+  variables:
+    AWS_DEFAULT_REGION: "us-east-1"
+    STACK_NAME: "test-pava-ecs-app"
+    ECS_CLUSTER: "test-pava-ecs-cluster"
+    ECS_SERVICE: "test-pava-app-service"
+
+phases:
+
+  pre_build:
+    commands:
+      - echo "Starting ECS CloudFormation deployment..."
+      - aws --version
+      - |
+        set -euo pipefail
+
+        echo "Reading Docker image URI..."
+
+        IMAGE_FILE="${CODEBUILD_SRC_DIR_ImageOutput}/image-uri.txt"
+
+        if [ ! -f "$IMAGE_FILE" ]; then
+          echo "ERROR: image-uri.txt not found"
+          exit 1
+        fi
+
+        IMAGE_URI=$(cat "$IMAGE_FILE")
+
+        if [ -z "$IMAGE_URI" ]; then
+          echo "ERROR: Image URI is empty"
+          exit 1
+        fi
+
+        echo "Deploying image: $IMAGE_URI"
+
+        echo "Checking CloudFormation template..."
+
+        test -f "$CODEBUILD_SRC_DIR/cloudformation/ecs.yml"
+
+        aws cloudformation validate-template \
+          --template-body file://cloudformation/ecs.yml \
+          --region "$AWS_DEFAULT_REGION"
+
+  build:
+    commands:
+      - echo "Deploying ECS task definition and service..."
+      - |
+        set -euo pipefail
+
+        IMAGE_URI=$(cat "${CODEBUILD_SRC_DIR_ImageOutput}/image-uri.txt")
+
+        aws cloudformation deploy \
+          --template-file cloudformation/ecs.yml \
+          --stack-name "$STACK_NAME" \
+          --parameter-overrides \
+            ImageUri="$IMAGE_URI" \
+            DesiredCount=1 \
+            ContainerPort=8080 \
+          --region "$AWS_DEFAULT_REGION" \
+          --no-fail-on-empty-changeset
+
+  post_build:
+    commands:
+      - echo "Checking CloudFormation deployment status..."
+      - |
+        set -euo pipefail
+
+        aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME" \
+          --region "$AWS_DEFAULT_REGION" \
+          --query 'Stacks[0].StackStatus'
+
+        echo "Waiting for ECS service to become stable..."
+
+        aws ecs wait services-stable \
+          --cluster "$ECS_CLUSTER" \
+          --services "$ECS_SERVICE" \
+          --region "$AWS_DEFAULT_REGION"
+
+        echo "ECS deployment completed successfully."
