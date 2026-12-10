@@ -1,1 +1,74 @@
 
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ECS Fargate task definition and service for test-pava, using existing infrastructure
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: Full ECR image URI including a unique image tag or digest
+    MinLength: 1
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+  ContainerPort:
+    Type: Number
+    Default: 8080
+
+Resources:
+  AppTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: test-pava-app
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        OperatingSystemFamily: LINUX
+        CpuArchitecture: X86_64
+      ExecutionRoleArn: arn:aws:iam::152592690070:role/ecsTaskExecutionRole
+      ContainerDefinitions:
+        - Name: test-pava-app
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref ContainerPort
+              Protocol: tcp
+
+  AppService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: test-pava-app-service
+      Cluster: arn:aws:ecs:us-east-1:152592690070:cluster/test-pava-ecs-cluster
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      TaskDefinition: !Ref AppTaskDefinition
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets:
+            - subnet-069309872eeba64ba
+            - subnet-034c892cf2d64edff
+          SecurityGroups:
+            - sg-01e6c19702f3f9572
+      LoadBalancers:
+        - ContainerName: test-pava-app
+          ContainerPort: !Ref ContainerPort
+          TargetGroupArn: arn:aws:elasticloadbalancing:us-east-1:152592690070:targetgroup/test-pava-app-TG/1f90f05215bf4e2e
+
+Outputs:
+  TaskDefinitionArn:
+    Value: !Ref AppTaskDefinition
+  ServiceName:
+    Value: !GetAtt AppService.Name
+  ClusterName:
+    Value: test-pava-ecs-cluster
